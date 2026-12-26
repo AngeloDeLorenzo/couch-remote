@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - "snap/**"
+      - "scripts/build-snap-ci.sh"
       - "src/**"
       - "pyproject.toml"
       - "data/**"
@@ -19,15 +20,15 @@ jobs:
     uses: ./.github/workflows/test.yml
   build:
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
       - name: Build snap
-        uses: snapcore/action-build@v1
         id: build
-        env:
-          SNAPCRAFT_BUILD_INFO: "1"
+        run: |
+          bash scripts/build-snap-ci.sh
+          echo "snap=couch-remote.snap" >> "$GITHUB_OUTPUT"
 
       - name: Verify packaged modules and manifest
         run: |
