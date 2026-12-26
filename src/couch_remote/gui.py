@@ -589,9 +589,26 @@ class SettingsDialog(Gtk.Dialog):
         if device:
             try:
                 cli.saved_operation(device, lambda _: cli.wake(device))
-                self.set_status("Wake packet sent")
+                self.set_status("Wake packet sent. Checking TV…")
+                self.wake_button.set_sensitive(False)
+                asyncio.run_coroutine_threadsafe(self.check_power(device), self.parent.commands.loop)
             except (ValueError, OSError) as exc:
                 self.set_status(str(exc))
+
+    async def check_power(self, device):
+        try:
+            active = await cli.wait_for_power(device)
+            result = "TV confirmed on" if active else "Unconfirmed. Check network standby and Wake-on-LAN."
+        except (ValueError, OSError):
+            result = "Wake sent. Check connection in Diagnostics."
+        GLib.idle_add(self.after_wake, device, result)
+
+    def after_wake(self, device, result):
+        if not self.closed:
+            self.selection_changed()
+            if self.selected() == device:
+                self.set_status(result)
+        return False
 
     def on_pair(self, *_):
         device = self.selected(False)

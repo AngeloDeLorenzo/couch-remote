@@ -35,6 +35,21 @@ jobs:
           unsquashfs -d "$RUNNER_TEMP/payload" "${{ steps.build.outputs.snap }}"
           python3 scripts/verify-package.py --snap "$RUNNER_TEMP/payload"
           sha256sum "${{ steps.build.outputs.snap }}"
+      - name: Test confined CLI and desktop after upgrading the stable snap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth xdotool
+          sudo snap install couch-remote --stable
+          snap run couch-remote.cli add QA 192.0.2.1
+          sudo snap install --dangerous "${{ steps.build.outputs.snap }}"
+          snap run couch-remote.cli --version | grep -Fx "Couch Remote $(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
+          snap run couch-remote.cli devices | grep -F '192.0.2.1'
+          xvfb-run -a bash -e <<'CHECK_WINDOW'
+            snap run couch-remote &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true" EXIT
+            timeout 45 xdotool search --sync --onlyvisible --name "Couch Remote .*Snap"
+          CHECK_WINDOW
       - name: Upload snap artifact
         uses: actions/upload-artifact@v4
         with:

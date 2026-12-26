@@ -21,7 +21,12 @@ import time
 import uuid
 from pathlib import Path
 
-from androidtvremote2 import AndroidTVRemote, InvalidAuth
+from androidtvremote2 import (
+    AndroidTVRemote,
+    CannotConnect,
+    ConnectionClosed,
+    InvalidAuth,
+)
 from androidtvremote2.certificate_generator import generate_selfsigned_cert
 from androidtvremote2.remotemessage_pb2 import RemoteKeyCode
 
@@ -569,21 +574,79 @@ def reset_action_mapping(device_name: str | None, action: str | None = None) -> 
     save_config(config)
 
 
+def local_broadcasts(host):
+    """Use only connected IPv4 networks containing this TV."""
+    import ifaddr
+
+    try:
+        address = ipaddress.IPv4Address(host)
+        adapters = ifaddr.get_adapters()
+    except (OSError, ValueError):
+        return set()
+    broadcasts = set()
+    for adapter in adapters:
+        for ip in adapter.ips:
+            if ip.is_IPv4 and 0 < ip.network_prefix < 31:
+                network = ipaddress.IPv4Network((ip.ip, ip.network_prefix), strict=False)
+                if address in network:
+                    broadcasts.add(str(network.broadcast_address))
+    return broadcasts
+
+
 def wake(device: dict) -> None:
     mac = valid_mac(device.get("mac", "")).replace(":", "")
     if not mac:
         raise ValueError("Missing MAC address for Wake-on-LAN")
     packet = bytes.fromhex("ff" * 6 + mac * 16)
     host = device["host"]
-    targets = [("255.255.255.255", 9), ("255.255.255.255", 7)]
+    broadcasts = ["255.255.255.255", *sorted(local_broadcasts(host))]
+    targets = [(address, port) for address in broadcasts for port in (9, 7)]
     try:
         targets.append((str(ipaddress.IPv4Address(host)), 9))
     except ValueError:
         pass
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sent = False
         for target in targets:
-            sock.sendto(packet, target)
+            try:
+                sock.sendto(packet, target)
+                sent = True
+            except OSError:
+                if not sent and target == targets[-1]:
+                    raise
+
+
+async def wait_for_power(device, timeout=25):
+    """Confirm wake via Remote v2. Never retry a toggle."""
+
+    async def poll():
+        wake_requested = False
+        while True:
+            remote = remote_for(device)
+            try:
+                await connect_remote(remote, timeout=4)
+                await asyncio.sleep(0.5)
+                require_connection(remote)
+                if remote.is_on is True:
+                    return True
+                if remote.is_on is False and not wake_requested:
+                    wake_requested = True
+                    await dispatch(remote, device, ["key", "WAKEUP"])
+                    await asyncio.sleep(2)
+                    require_connection(remote)
+                    if remote.is_on is True:
+                        return True
+            except (CannotConnect, ConnectionClosed, TimeoutError):
+                await asyncio.sleep(0)
+            finally:
+                remote.disconnect()
+            await asyncio.sleep(2)
+
+    try:
+        return await asyncio.wait_for(poll(), timeout)
+    except TimeoutError:
+        return False
 
 
 def remote_for(device: dict) -> AndroidTVRemote:
@@ -604,7 +667,14 @@ def peer_identity(transport):
 
 async def connect_remote(remote: AndroidTVRemote, timeout: float = 8.0) -> None:
     try:
-        await asyncio.wait_for(remote.async_connect(), timeout=timeout)
+        # Retry only during connection setup. Keep the original overall deadline.
+        async with asyncio.timeout(timeout):
+            try:
+                await remote.async_connect()
+            except (CannotConnect, ConnectionClosed):
+                remote.disconnect()
+                await asyncio.sleep(0.35)
+                await remote.async_connect()
         if remote.expected_peer and peer_identity(remote._transport) != remote.expected_peer:
             remote.disconnect()
             raise ConnectionError("TV certificate changed. Check the selected TV before pairing again.")
@@ -1135,7 +1205,12 @@ def main() -> int:
             raise ValueError("TV profile changed")
         if cmd == "wake":
             wake(device)
-            print(f"Wake-on-LAN sent to {device['name']}.")
+            print(f"Wake-on-LAN sent to {device['name']}.", flush=True)
+            if tokens[1:] == ["--check"]:
+                if not asyncio.run(wait_for_power(device)):
+                    print("Power not confirmed. Check network standby and Wake-on-LAN settings.")
+                    return 1
+                print("TV confirmed on.")
             return 0
         if cmd == "status":
             asyncio.run(status(device))

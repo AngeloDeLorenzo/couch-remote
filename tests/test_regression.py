@@ -127,6 +127,23 @@ class Profiles(Isolated):
             with self.assertRaises(ValueError):
                 cli.wake(dict(d, mac="aa"))
 
+    def test_wake_for_connected_network(self):
+        adapter = mock.Mock(ips=[mock.Mock(is_IPv4=True, ip="192.0.2.65", network_prefix=26)])
+        device = cli.put_device("TV", "192.0.2.93", "aa:bb:cc:dd:ee:ff")
+        with (
+            mock.patch("ifaddr.get_adapters", return_value=[adapter]),
+            mock.patch.object(cli.socket, "socket") as sock,
+        ):
+            send = sock.return_value.__enter__.return_value.sendto
+            send.side_effect = [OSError(), OSError(), 102, 102, OSError()]
+            cli.wake(device)
+            self.assertEqual(send.call_args_list[2].args[1], ("192.0.2.127", 9))
+            self.assertEqual(send.call_args_list[3].args[1], ("192.0.2.127", 7))
+            self.assertFalse(cli.local_broadcasts("192.0.2.2"))
+            send.side_effect = OSError()
+            with self.assertRaises(OSError):
+                cli.wake(device)
+
     def test_aliases_and_macros(self):
         d = cli.put_device("A", "tv")
         for alias, key in {
@@ -165,6 +182,47 @@ class Profiles(Isolated):
 
 
 class Commands(Isolated, unittest.IsolatedAsyncioTestCase):
+    async def test_retry_before_dispatch_only(self):
+        tv = remote()
+        tv.async_connect.side_effect = [cli.CannotConnect(), None]
+        with mock.patch.object(cli, "remote_for", return_value=tv):
+            await cli.send_keys({}, ["POWER"])
+        self.assertEqual(tv.async_connect.await_count, 2)
+        tv.send_key_command.assert_called_once_with("POWER")
+        tv = remote()
+        tv.send_key_command.side_effect = cli.ConnectionClosed()
+        with mock.patch.object(cli, "remote_for", return_value=tv), self.assertRaises(cli.ConnectionClosed):
+            await cli.send_keys({}, ["POWER"])
+        tv.async_connect.assert_awaited_once()
+        tv.send_key_command.assert_called_once_with("POWER")
+        tv = remote()
+        tv.async_connect.side_effect = cli.InvalidAuth()
+        with self.assertRaises(ConnectionError):
+            await cli.connect_remote(tv)
+        tv.async_connect.assert_awaited_once()
+
+    async def test_wake_confirmation(self):
+        tv = remote()
+        tv.is_on = False
+
+        def wake(key):
+            self.assertEqual(key, "WAKEUP")
+            tv.is_on = True
+
+        tv.send_key_command.side_effect = wake
+        with (
+            mock.patch.object(cli, "remote_for", return_value=tv),
+            mock.patch.object(asyncio, "sleep", new_callable=mock.AsyncMock),
+        ):
+            self.assertTrue(await cli.wait_for_power({}))
+            tv.send_key_command.assert_called_once_with("WAKEUP")
+            self.assertTrue(await cli.wait_for_power({}))
+            tv.send_key_command.assert_called_once()
+        tv.async_connect.side_effect = cli.CannotConnect()
+        with mock.patch.object(cli, "remote_for", return_value=tv):
+            self.assertFalse(await cli.wait_for_power({}, timeout=0.1))
+        tv.send_key_command.assert_called_once()
+
     async def test_switch_and_reconnect(self):
         d = cli.put_device("A", "tv")
         s = Session()

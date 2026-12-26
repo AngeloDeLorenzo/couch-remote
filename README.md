@@ -151,6 +151,12 @@ couch-remote reset-map subtitle
 
 The remote queue accepts up to 12 requests and discards requests after 10 seconds or a profile change. Sent indicates local submission. Check the TV before repeating a toggle.
 
+## Wake-on-LAN
+
+Use `couch-remote wake --check` or **TV Setup → Wake LAN**. The app sends magic packets on UDP ports 7 and 9 and checks the paired Remote v2 service for up to 25 seconds. If the service responds in standby, the check requests Android WAKEUP once. A timeout means the app could not confirm power. Plain `wake` only checks packet submission.
+
+Check the network MAC for the active interface. Enable network standby or remote start in the TV settings if supported. Some TVs disable Wi-Fi or Ethernet in standby. If the physical remote wakes the TV but the network cannot, check the TV's power-saving options before repeating pairing. Android SLEEP may be ignored on some models. Use the Power button once if the TV is visibly on.
+
 ## Diagnostics
 
 When a TV stops responding, run:
