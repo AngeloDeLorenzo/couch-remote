@@ -36,7 +36,8 @@ apps:
 
 parts:
   couch-remote:
-    plugin: python
+    plugin: nil
+    build-packages: [python3-venv]
     source: .
     stage-packages:
       - python3-gi
@@ -47,7 +48,16 @@ parts:
     override-build: |
       # Keep the GNOME SDK's system pip out of the part's virtual environment.
       unset PYTHONPATH
-      craftctl default
+      /usr/bin/python3.12 -I -m venv "$CRAFT_PART_INSTALL"
+      "$CRAFT_PART_INSTALL/bin/python3" -I -m pip install --no-cache-dir .
+      "$CRAFT_PART_INSTALL/bin/python3" -I -m pip check
+      # The build directory does not exist when the snap is mounted.
+      for launcher in "$CRAFT_PART_INSTALL"/bin/couch-remote* "$CRAFT_PART_INSTALL"/bin/cffi-gen-src "$CRAFT_PART_INSTALL"/bin/pip*; do
+        if [ -f "$launcher" ]; then
+          sed -i '1c#!/usr/bin/env python3' "$launcher"
+        fi
+      done
+      head -1 "$CRAFT_PART_INSTALL/bin/couch-remote" | grep -Fx '#!/usr/bin/env python3'
       install -Dm644 data/io.github.angelodelorenzo.couch-remote.desktop \
         "$CRAFT_PART_INSTALL/usr/share/applications/io.github.angelodelorenzo.couch-remote.desktop"
       install -Dm644 data/io.github.angelodelorenzo.couch-remote.metainfo.xml \

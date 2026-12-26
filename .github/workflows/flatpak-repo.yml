@@ -26,6 +26,7 @@ jobs:
 
       - name: Reject stale tags
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git fetch origin --tags
           test "$GITHUB_REF_NAME" = "$(git tag --sort=-v:refname --list 'v[0-9]*' | head -1)"
           git fetch origin main
