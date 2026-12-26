@@ -1,6 +1,6 @@
 # Release Checklist
 
-## 1.1.0 candidate
+## 1.1.0 release checks
 
 1. Use a clean checkout. Run `xvfb-run -a python -m unittest discover -s tests` with GTK available, then validate desktop and AppStream files and run `python -m build`.
 2. Run Build snap on main. Keep its run ID and SHA-256. Inspect the extracted snap/manifest.yaml against current noble-security. Check the CLI and GUI under confinement. Publish that build to edge, record its revision and test the refresh from stable. Promote the same run and revision using Publish snap. A different edge payload requires another review.

@@ -1,11 +1,12 @@
 # Changelog
 
-## 1.1.0 - Unreleased
+## 1.1.0 - 2026-12-26
 
 - Keep text and PINs out of the GUI command line and logs. Use text-stdin and interactive pairing.
 - Stage pairing until acceptance, pin newly paired TVs, protect keys and serialize profile changes.
 - Reuse Remote v2 connections with bounded delivery, validate macros and fix audio mute and minus aliases.
 - Improve startup, accessibility, scan results, Wake-on-LAN and diagnostic exit codes.
+- Wake LAN and `wake --check` now verify power and can wake a responsive TV after two independent standby confirmations. Network standby must be supported by the TV.
 - Update Python packages, build Flatpak from the checked-out source and verify packages before release.
 
 ## 1.0.9 - 2026-10-27
