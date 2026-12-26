@@ -36,6 +36,12 @@ jobs:
           unsquashfs -d "$RUNNER_TEMP/payload" "${{ steps.build.outputs.snap }}"
           python3 scripts/verify-package.py --snap "$RUNNER_TEMP/payload"
           sha256sum "${{ steps.build.outputs.snap }}"
+      - name: Upload snap artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: couch-remote-snap
+          path: ${{ steps.build.outputs.snap }}
+          if-no-files-found: error
       - name: Test confined CLI and desktop after upgrading the stable snap
         run: |
           sudo apt-get update
@@ -51,9 +57,3 @@ jobs:
             trap "kill $pid 2>/dev/null || true" EXIT
             timeout 45 xdotool search --sync --onlyvisible --name "Couch Remote .*Snap"
           CHECK_WINDOW
-      - name: Upload snap artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: couch-remote-snap
-          path: ${{ steps.build.outputs.snap }}
-          if-no-files-found: error
