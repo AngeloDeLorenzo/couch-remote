@@ -45,6 +45,8 @@ parts:
     parse-info:
       - usr/share/metainfo/io.github.angelodelorenzo.couch-remote.metainfo.xml
     override-build: |
+      # Keep the GNOME SDK's system pip out of the part's virtual environment.
+      unset PYTHONPATH
       craftctl default
       install -Dm644 data/io.github.angelodelorenzo.couch-remote.desktop \
         "$CRAFT_PART_INSTALL/usr/share/applications/io.github.angelodelorenzo.couch-remote.desktop"
