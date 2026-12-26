@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from androidtvremote2.exceptions import ConnectionClosed
+from androidtvremote2.polo_pb2 import OuterMessage
 from androidtvremote2.remotemessage_pb2 import RemoteKeyCode, RemoteMessage
 from test_regression import Isolated, cli
 
@@ -80,3 +82,62 @@ class Protocol(Isolated, unittest.IsolatedAsyncioTestCase):
         finally:
             session.disconnect()
             await asyncio.sleep(0.05)
+
+    async def test_pairing_interrupted_over_tls(self):
+        original = cli.put_device("Sala", "127.0.0.1")
+        await cli.ensure_cert(cli.remote_for(original))
+        cli.put_device("Cucina", "127.0.0.2")
+        before = cli.DEVICES.read_bytes()
+        files = {path: path.read_bytes() for path in cli.BASE.rglob("*.pem")}
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(original["cert"], original["key"])
+        factory = cli.remote_for
+
+        for interrupt in ("disconnect", "cancel"):
+            done = asyncio.get_running_loop().create_future()
+            prompted = asyncio.Event()
+
+            async def handler(reader, writer, mode=interrupt, finished=done):
+                try:
+                    for reply in ("pairing_request_ack", "options", "configuration_ack"):
+                        length = (await reader.readexactly(1))[0]
+                        await reader.readexactly(length)
+                        if mode == "disconnect":
+                            break
+                        response = OuterMessage(protocol_version=2, status=OuterMessage.Status.STATUS_OK)
+                        getattr(response, reply).SetInParent()
+                        writer.write(bytes([response.ByteSize()]) + response.SerializeToString())
+                        await writer.drain()
+                    if mode == "cancel":
+                        await reader.read()
+                finally:
+                    writer.close()
+                    finished.set_result(True)
+
+            async def prompt(event=prompted):
+                event.set()
+                await asyncio.Future()
+
+            server = await asyncio.start_server(handler, "127.0.0.1", 0, ssl=ctx)
+            port = server.sockets[0].getsockname()[1]
+
+            def create(device, port=port):
+                tv = factory(device)
+                tv._pair_port = port
+                return tv
+
+            async with server, asyncio.timeout(6):
+                with patch.object(cli, "remote_for", side_effect=create):
+                    task = asyncio.create_task(cli.pair_device("Sala", "127.0.0.1", prompt=prompt))
+                    if interrupt == "cancel":
+                        await prompted.wait()
+                        task.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task
+                    else:
+                        with self.assertRaises(ConnectionClosed):
+                            await task
+                        self.assertFalse(prompted.is_set())
+                    await done
+            self.assertEqual(cli.DEVICES.read_bytes(), before)
+            self.assertEqual({p: p.read_bytes() for p in cli.BASE.rglob("*.pem")}, files)
