@@ -15,7 +15,10 @@ on:
       - ".github/workflows/snap-build.yml"
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
   build:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,7 +26,15 @@ jobs:
       - name: Build snap
         uses: snapcore/action-build@v1
         id: build
+        env:
+          SNAPCRAFT_BUILD_INFO: "1"
 
+      - name: Verify packaged modules and manifest
+        run: |
+          sudo apt-get install -y squashfs-tools
+          unsquashfs -d "$RUNNER_TEMP/payload" "${{ steps.build.outputs.snap }}"
+          python3 scripts/verify-package.py --snap "$RUNNER_TEMP/payload"
+          sha256sum "${{ steps.build.outputs.snap }}"
       - name: Upload snap artifact
         uses: actions/upload-artifact@v4
         with:

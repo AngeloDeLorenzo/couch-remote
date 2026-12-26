@@ -70,6 +70,7 @@ class ConfigTest(unittest.TestCase):
              mock.patch.object(cli, "DEVICES", base / "devices.json"):
             cli.put_device("Test TV", "192.168.1.20", cert=str(old / "client.pem"), key=str(old / "key.pem"))
             target = base / "devices/Test-TV"
+            target.mkdir(parents=True, exist_ok=True)
             (target / "client.pem").write_text("test certificate")
             (target / "key.pem").write_text("test key")
             device = cli.get_device()

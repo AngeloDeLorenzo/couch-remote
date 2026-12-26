@@ -25,15 +25,30 @@ echo "Signing with $KEYID"
 
 # Work under the repo (not /tmp): org.flatpak.Builder is sandboxed and cannot
 # see the host's private /tmp, so the ostree repo must live somewhere it can reach.
-WORK="$ROOT/.flatpak-publish"
-rm -rf "$WORK"
-mkdir -p "$WORK"
-trap 'rm -rf "$WORK" "$ROOT/.flatpak-builder"' EXIT
+TAG="$(git describe --exact-match --tags HEAD)"
+[[ "$TAG" == "$(git tag --sort=-v:refname --list 'v[0-9]*' | head -1)" ]]
+git diff --exit-code HEAD
+REMOTE_URL="$(git remote get-url origin)"
+check_version() {
+  local latest
+  latest="$(git ls-remote --tags --refs "$REMOTE_URL" 'v[0-9]*' | cut -d/ -f3 | sort -Vr | head -1)"
+  [[ "$TAG" == "$latest" ]]
+  git fetch --quiet origin "refs/tags/$TAG"
+  [[ "$(git rev-parse HEAD)" == "$(git rev-parse 'FETCH_HEAD^{commit}')" ]]
+}
+check_version
+WORK="$(mktemp -d "$ROOT/.flatpak-publish.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+git archive HEAD | tar -xf - -C "$WORK"
+cd "$WORK"
+PYTHONPATH=src xvfb-run -a python3 -m unittest discover -s tests
 SITE="$WORK/site"
 mkdir -p "$SITE"
 
 echo "Building and signing the ostree repository..."
 flatpak run org.flatpak.Builder --force-clean --repo="$SITE/repo" "$WORK/build" "$MANIFEST"
+python3 scripts/verify-package.py "$WORK/build/files" --tag "$TAG"
+cd "$ROOT"
 flatpak build-sign "$SITE/repo" --gpg-sign="$KEYID" "$APP_ID"
 flatpak build-update-repo "$SITE/repo" --gpg-sign="$KEYID" --generate-static-deltas --prune
 
@@ -65,10 +80,10 @@ GPGKey=$GPGKEY
 EOF
 
 echo "Publishing to gh-pages..."
-REMOTE_URL="$(git remote get-url origin)"
+check_version
 PUB="$WORK/pages"
 if git clone -q --branch gh-pages "$REMOTE_URL" "$PUB" 2>/dev/null; then
-  rm -rf "${PUB:?}/repo" "$PUB"/*.flatpakref "$PUB"/*.flatpakrepo "$PUB"/*.gpg "$PUB"/index.html
+  rm -rf "${PUB:?}/repo"
 else
   mkdir -p "$PUB"
   git -C "$PUB" init -q
@@ -77,7 +92,8 @@ else
 fi
 cp -a "$SITE"/. "$PUB"/
 git -C "$PUB" add -A
-if git -C "$PUB" commit -q -m "Publish Flatpak repository ($(date -u +%Y-%m-%d))"; then
+if ! git -C "$PUB" diff --cached --quiet; then
+  git -C "$PUB" commit -q -m "Publish Flatpak repository ($TAG)"
   git -C "$PUB" push origin gh-pages
   echo "Published to $PAGES_URL"
 else

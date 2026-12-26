@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0 - Unreleased
+
+- Keep text and PINs out of the GUI command line and logs. Use text-stdin and interactive pairing.
+- Stage pairing until acceptance, pin newly paired TVs, protect keys and serialize profile changes.
+- Reuse Remote v2 connections with bounded delivery, validate macros and fix audio mute and minus aliases.
+- Improve startup, accessibility, scan results, Wake-on-LAN and diagnostic exit codes.
+- Update Python packages, build Flatpak from the checked-out source and verify packages before release.
+
 ## 1.0.9 - 2026-10-27
 
 - Repair saved pairing-certificate paths after Snap revision changes, using the existing credentials copied by snapd without changing custom certificate paths.

@@ -1,0 +1,22 @@
+name: Test
+on:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-venv python3-gi gir1.2-gtk-3.0 xvfb xauth appstream desktop-file-utils
+          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/env"
+          . "$RUNNER_TEMP/env/bin/activate"
+          python -m pip install .
+          xvfb-run -a python -m unittest discover -s tests
+          appstreamcli validate --no-net data/*.metainfo.xml
+          desktop-file-validate data/*.desktop
+          couch-remote --version

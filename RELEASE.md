@@ -1,5 +1,12 @@
 # Release Checklist
 
+## 1.1.0 candidate
+
+1. Use a clean checkout. Run `xvfb-run -a python -m unittest discover -s tests` with GTK available, then validate desktop and AppStream files and run `python -m build`.
+2. Run Build snap on main. Keep its run ID and SHA-256. Inspect the extracted snap/manifest.yaml against current noble-security. Check the CLI and GUI under confinement. Publish that build to edge, record its revision and test the refresh from stable. Promote the same run and revision using Publish snap. A different edge payload requires another review.
+3. Build the Flatpak from the same commit using the README. Run `python3 scripts/verify-package.py builddir/files --tag v1.1.0`. Test with a disposable user and the previous 1.0.8 data format. Check the signed repository commit and bundle contents. A version tag triggers production deployment. Create only after review.
+4. On two physical models, check first connection and repeated input, rejection and cancellation of pairing, TV reboot and IP changes, diagnostics, standby/wake, audio mute and restore, app launch and keyboard input. Use test text only. Record model, package, revision and timings. Check the public listings and update the external catalog to point to https://snapcraft.io/couch-remote if editable.
+
 ## 1.0.0
 
 - [x] Remove machine-specific paths from application code

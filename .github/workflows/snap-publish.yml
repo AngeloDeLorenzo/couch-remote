@@ -1,32 +1,56 @@
 name: Publish snap
-
-# Builds the snap and uploads it to the Snap Store channel you choose.
-# Requires the repository secret SNAPCRAFT_STORE_CREDENTIALS
-# (created locally with: snapcraft export-login).
-
 on:
   workflow_dispatch:
     inputs:
+      build_run:
+        description: Successful Build snap workflow run ID for this commit
+        required: true
       channel:
-        description: "Store channel to release to"
         type: choice
         default: edge
         options: [edge, beta, candidate, stable]
-
+      revision:
+        description: Tested edge revision for promotion (leave blank for edge)
+        required: false
+permissions:
+  actions: read
+  contents: read
+concurrency: snap-store
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
   publish:
-    runs-on: ubuntu-latest
+    needs: test
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
-
-      - name: Build snap
-        uses: snapcore/action-build@v1
-        id: build
-
-      - name: Publish to the Snap Store
-        uses: snapcore/action-publish@v1
+      - name: Check tested build and download exact artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.build_run }}
+        run: |
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg sha "$GITHUB_SHA" \
+            '.head_sha == $sha and .conclusion == "success" and .head_branch == "main" and .path == ".github/workflows/snap-build.yml"'
+          gh run download "$RUN" -n couch-remote-snap -D "$RUNNER_TEMP/artifact"
+          sudo apt-get install -y squashfs-tools
+          unsquashfs -d "$RUNNER_TEMP/payload" "$RUNNER_TEMP"/artifact/*.snap
+          python3 scripts/verify-package.py --snap "$RUNNER_TEMP/payload"
+          sudo snap install snapcraft --classic
+      - name: Upload to edge or promote a byte-identical tested revision
         env:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
-        with:
-          snap: ${{ steps.build.outputs.snap }}
-          release: ${{ inputs.channel }}
+          REV: ${{ inputs.revision }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          if [[ "$CHANNEL" == edge ]]; then
+            [[ -z "$REV" ]]
+            snapcraft upload "$RUNNER_TEMP"/artifact/*.snap --release=edge
+          else
+            [[ "$REV" =~ ^[0-9]+$ ]]
+            snap download couch-remote --channel=edge --basename=verified
+            grep -Fx "snap-revision: $REV" verified.assert
+            cmp verified.snap "$RUNNER_TEMP"/artifact/*.snap
+            snapcraft release couch-remote "$REV" "$CHANNEL"
+          fi

@@ -67,7 +67,7 @@ then:
 flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakref
 
 # Install the downloaded bundle (adjust the filename to the version you got)
-flatpak install --user couch-remote-1.0.6.flatpak
+flatpak install --user couch-remote-VERSION.flatpak
 
 flatpak run io.github.angelodelorenzo.couch-remote
 ```
@@ -83,7 +83,7 @@ flatpak uninstall --user io.github.angelodelorenzo.couch-remote
 ## Install For Development
 
 ```bash
-python3 -m venv .venv
+python3 -m venv --system-site-packages .venv
 . .venv/bin/activate
 pip install -e .
 ```
@@ -108,6 +108,16 @@ Start the graphical interface:
 couch-remote-gui
 ```
 
+The title identifies the version and package. Substitute the corresponding command for `couch-remote` in the examples below.
+
+| Package | CLI version check | Profile directory |
+| --- | --- | --- |
+| Snap | `couch-remote.cli --version` | `~/snap/couch-remote/current/.config/couch-remote/` |
+| Flatpak | `flatpak run --command=couch-remote io.github.angelodelorenzo.couch-remote --version` | `~/.var/app/io.github.angelodelorenzo.couch-remote/config/couch-remote/` |
+| Python | `.venv/bin/python -m couch_remote --version` | `$XDG_CONFIG_HOME/couch-remote/` (default `~/.config/couch-remote/`) |
+
+Each installation uses separate profiles. Use the same package for setup and control. Install PyGObject and GTK for your distribution's system Python before creating the virtual environment.
+
 From **Settings**, scan for Android TV devices, select one, then start pairing. The TV will show a code that must be entered in Couch Remote.
 
 Command line examples:
@@ -120,7 +130,7 @@ couch-remote use "Living Room TV"
 couch-remote status
 couch-remote diagnose
 couch-remote action volume_up
-couch-remote text "search text"
+couch-remote text-stdin < message.txt
 couch-remote launch youtube
 ```
 
@@ -137,7 +147,9 @@ couch-remote map service_menu SETTINGS DPAD_DOWN DPAD_CENTER
 couch-remote reset-map subtitle
 ```
 
-The GTK app exposes the same workflow through **Settings** and **Test Keys**.
+**Settings → Test Keys** assigns a single key to any standard action. Use the CLI for custom macros. Check `actions` and remove an individual mapping with `reset-map NAME`. Use `power` to toggle and `off` for Android SLEEP where supported. The standard audio mute is VOLUME_MUTE. Older profiles stored the same MUTE value for the default and an explicit choice. To restore microphone mute use `map mute KEYCODE_MUTE`.
+
+The remote queue accepts up to 12 requests and discards requests after 10 seconds or a profile change. Sent indicates local submission. Check the TV before repeating a toggle.
 
 ## Diagnostics
 
@@ -147,17 +159,17 @@ When a TV stops responding, run:
 couch-remote diagnose
 ```
 
-The diagnostics report checks the selected profile, certificate files, name/IP resolution, Android TV and Cast ports, and the Android TV Remote connection state. The same report is available from **Settings** and **Diagnostics** in the GTK app.
+The diagnostics report checks the selected profile, certificate files, Android TV and Cast ports, and the Android TV Remote connection state. The same report is available from **Settings** and **Diagnostics** in the GTK app.
 
 ## Data And Privacy
 
-Couch Remote stores device profiles and pairing certificates locally in:
+Couch Remote sends control data to your TV and uses local discovery. It does not send telemetry. Keyboard input stays out of command arguments, status messages and application logs. The CLI reads text from standard input including whitespace and final newlines. The old positional text and pairing code options have been retired. Check shell history and backups separately. **TV Setup → Delete old keyboard log** removes a previous version's `tv-gui.log` only after confirmation.
 
-```text
-~/.config/couch-remote
-```
+Keep the entire profile directory private, including `devices.json`, its last valid backup and the key files. Close the app and copy the directory before recovery. Run `restore-backup --confirm` to restore `devices.json.bak`. This preserves the current JSON under a unique name. It cannot restore deleted keys.
 
-Pairing certificates are required to control Android TV devices. Couch Remote does not send telemetry.
+Pairing stages fresh credentials and saves them after TV acceptance. A confirmed pairing records the TV certificate fingerprint. A changed certificate blocks commands. Verify the TV, address and any reset before pairing again. Existing unpinned profiles remain usable. Diagnostics identifies them. Use a trusted network and pair again to enable verification. If the IP changes, check the device first and use `pair --name "Room" --host NEW_ADDRESS --replace`. Give different TVs unique names.
+
+`remove NAME` forgets the profile and retains its files. Adding the same name starts a separate profile. After checking backups and other profiles, `purge-credentials DIRECTORY_ID --confirm` permanently deletes the two managed credential files from an unused generated directory. The CLI reports the directory ID on removal. Legacy and custom paths require manual review. Remove the association on the TV separately.
 
 ## Packaging
 

@@ -1,5 +1,7 @@
 name: couch-remote
 base: core24
+contact: https://github.com/AngeloDeLorenzo/couch-remote/issues
+source-code: https://github.com/AngeloDeLorenzo/couch-remote
 adopt-info: couch-remote
 summary: Remote control for Android TV and Google TV
 description: |

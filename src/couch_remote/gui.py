@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
+import asyncio
 import json
 import os
-import queue
-import re
-import shutil
 import subprocess
 import sys
 import threading
@@ -12,34 +10,33 @@ from pathlib import Path
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import GLib, Gtk, Pango
 
-CLI_COMMAND = shutil.which("couch-remote") or shutil.which("tv")
-BASE = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "couch-remote"
-LOG = BASE / "tv-gui.log"
-DEVICES = BASE / "devices.json"
+from . import cli
+from .session import Worker
+
+PACKAGE = "Snap" if os.getenv("SNAP") else "Flatpak" if Path("/.flatpak-info").exists() else "Python"
 
 
-def cli_command() -> list[str]:
-    # Inside a snap, PATH and the entry-point wrapper are unreliable; invoke the
-    # module with the current interpreter, which always has the right environment.
-    if os.environ.get("SNAP"):
-        return [sys.executable, "-m", "couch_remote"]
-    if CLI_COMMAND:
-        return [CLI_COMMAND]
+def cli_command():
     return [sys.executable, "-m", "couch_remote"]
+
+
+def limit(label):
+    label.set_ellipsize(Pango.EllipsizeMode.END)
+    label.set_max_width_chars(52)
 
 
 class Remote(Gtk.Window):
     def __init__(self):
-        super().__init__(title="Couch Remote")
+        super().__init__(title=f"Couch Remote {cli.VERSION} · {PACKAGE}")
         self.set_border_width(16)
         self.set_resizable(False)
         self.get_style_context().add_class("remote-window")
         self.load_css()
 
-        self.commands = queue.Queue()
-        threading.Thread(target=self.worker, daemon=True).start()
+        self.commands = Worker()
+        self.connect("destroy", lambda *_: self.commands.close())
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         root.get_style_context().add_class("remote-shell")
@@ -48,11 +45,14 @@ class Remote(Gtk.Window):
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         header.get_style_context().add_class("remote-header")
         root.pack_start(header, False, False, 0)
-        self.device_label = Gtk.Label(label=self.default_device_name())
+        self.device_label = Gtk.Label()
+        limit(self.device_label)
         self.device_label.set_xalign(0)
         self.device_label.get_style_context().add_class("device-label")
         header.pack_start(self.device_label, True, True, 0)
         settings = Gtk.Button(label="⚙")
+        self.settings = settings
+        settings.get_accessible().set_name("TV Setup")
         settings.set_size_request(42, 34)
         settings.get_style_context().add_class("remote-button")
         settings.get_style_context().add_class("icon-button")
@@ -77,10 +77,18 @@ class Remote(Gtk.Window):
         numbers = self.grid(spacing=8, homogeneous=True)
         left.pack_start(numbers, False, False, 0)
         labels = (
-            ("1", "1"), ("2", "2"), ("3", "3"),
-            ("4", "4"), ("5", "5"), ("6", "6"),
-            ("7", "7"), ("8", "8"), ("9", "9"),
-            ("LANG", "language"), ("0", "0"), ("SUB", "subtitle"),
+            ("1", "1"),
+            ("2", "2"),
+            ("3", "3"),
+            ("4", "4"),
+            ("5", "5"),
+            ("6", "6"),
+            ("7", "7"),
+            ("8", "8"),
+            ("9", "9"),
+            ("LANG", "language"),
+            ("0", "0"),
+            ("SUB", "subtitle"),
         )
         for index, (label, key) in enumerate(labels):
             self.add_button(numbers, label, [key], index % 3, index // 3, height=44, style="number-button")
@@ -144,6 +152,8 @@ class Remote(Gtk.Window):
         self.status = Gtk.Label(label="Ready")
         self.status.get_style_context().add_class("status-label")
         root.pack_start(self.status, False, False, 0)
+        limit(self.status)
+        self.refresh_device_label()
 
     def grid(self, spacing=6, homogeneous=False):
         grid = Gtk.Grid(column_spacing=spacing, row_spacing=spacing)
@@ -154,6 +164,8 @@ class Remote(Gtk.Window):
 
     def add_button(self, grid, label, args, col, row, width=86, height=40, style=None, colspan=1, rowspan=1):
         button = Gtk.Button(label=label)
+        button.get_accessible().set_name(args[-1].replace("_", " ").title())
+        button.set_tooltip_text(button.get_accessible().get_name())
         button.set_size_request(width, height)
         button.get_style_context().add_class("remote-button")
         if style:
@@ -278,12 +290,12 @@ class Remote(Gtk.Window):
         button.yellow-button { background: linear-gradient(to bottom, #ffe567, #e1b80f); color: #171717; }
         button.blue-button { background: linear-gradient(to bottom, #35a2ff, #1168bc); }
         label.status-label {
-            background: linear-gradient(to bottom, #6b7160, #727866 55%, #656b5a);
+            background: #c4ceae;
             border: 1px solid #24271f;
             border-radius: 6px;
             color: #1f231a;
             font-family: monospace;
-            font-size: 12px;
+            font-size: 14px;
             letter-spacing: 1px;
             min-height: 20px;
             padding: 6px 10px;
@@ -314,30 +326,32 @@ class Remote(Gtk.Window):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
 
-    def load_devices(self):
-        try:
-            with DEVICES.open("r", encoding="utf-8") as fh:
-                return json.load(fh)
-        except Exception:
-            return {"default": "", "devices": {}}
-
-    def default_device_name(self):
-        config = self.load_devices()
-        return config.get("default") or "No TV"
-
     def refresh_device_label(self):
-        self.device_label.set_text(self.default_device_name())
+        self.target = None
+        try:
+            config = cli.load_config()
+            self.target = config["devices"].get(config.get("default"))
+            self.device_label.set_text(self.target["name"] if self.target else "No TV")
+            self.set_status("Ready" if self.target else "Set up a TV to begin")
+        except (ValueError, OSError):
+            self.device_label.set_text("Profile error")
+            self.set_status("Check devices.json and backup")
+        self.settings.set_label("⚙" if self.target else "Set up TV")
 
     def set_status(self, text):
         self.status.set_text(text)
+        self.status.set_tooltip_text(text)
         return False
 
     def run_tv(self, args):
+        if not self.target:
+            self.open_settings()
+            return
         if args == ["keyboard"]:
             self.open_keyboard()
             return
-        self.commands.put(args)
-        GLib.idle_add(self.set_status, f"Queued: {' '.join(args)}")
+        self.set_status("Sending…")
+        self.commands.submit(self.target, tuple(args), lambda msg: GLib.idle_add(self.set_status, msg))
 
     def open_keyboard(self):
         dialog = KeyboardDialog(self)
@@ -348,44 +362,16 @@ class Remote(Gtk.Window):
             self.run_tv(["text", text])
 
     def run_tv_capture(self, args):
-        return subprocess.run([*cli_command(), *args], text=True, capture_output=True, timeout=30)
+        try:
+            return subprocess.run([*cli_command(), *args], text=True, capture_output=True, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired, UnicodeError):
+            return subprocess.CompletedProcess(args, 1, "", "Operation unavailable or timed out")
 
     def open_settings(self, *_args):
         dialog = SettingsDialog(self)
         dialog.run()
         dialog.destroy()
         self.refresh_device_label()
-
-    def worker(self):
-        while True:
-            args = self.commands.get()
-            self._run_tv(args)
-            self.commands.task_done()
-
-    def _run_tv(self, args):
-        raw_commands = {"launch", "text", "wake"}
-        command = [*cli_command(), *args] if args and args[0] in raw_commands else [*cli_command(), "action", *args]
-        GLib.idle_add(self.set_status, f"Sending: {' '.join(args)}")
-        try:
-            result = subprocess.run(command, text=True, capture_output=True, timeout=20)
-            LOG.parent.mkdir(parents=True, exist_ok=True)
-            with LOG.open("a", encoding="utf-8") as log:
-                log.write(f"$ {' '.join(command)}\n")
-                log.write(f"exit={result.returncode}\n")
-                if result.stdout:
-                    log.write(result.stdout)
-                if result.stderr:
-                    log.write(result.stderr)
-                log.write("\n")
-            if result.returncode == 0:
-                GLib.idle_add(self.set_status, f"OK: {' '.join(args)}")
-            else:
-                message = result.stderr.strip() or result.stdout.strip() or "Error"
-                GLib.idle_add(self.set_status, message)
-        except Exception as exc:
-            with LOG.open("a", encoding="utf-8") as log:
-                log.write(f"$ {' '.join(command)}\n{exc}\n\n")
-            GLib.idle_add(self.set_status, str(exc))
 
 
 class SettingsDialog(Gtk.Dialog):
@@ -433,7 +419,15 @@ class SettingsDialog(Gtk.Dialog):
         self.diagnostics_button.connect("clicked", self.on_diagnostics)
         tools_actions.pack_start(self.diagnostics_button, False, False, 0)
 
-        self.store = Gtk.ListStore(str, str, str, str, bool)
+        self.closed = False
+        self.pair_task = None
+        self.connect("destroy", self.shutdown)
+        old_log = cli.BASE / "tv-gui.log"
+        if old_log.is_file():
+            clear = Gtk.Button(label="Delete old keyboard log…")
+            clear.connect("clicked", self.delete_log, old_log)
+            tools_actions.pack_start(clear, False, False, 0)
+        self.store = Gtk.ListStore(str, str, str, str, bool, object)
         self.view = Gtk.TreeView(model=self.store)
         for index, title in enumerate(("Name", "Backend", "IP", "MAC", "Saved")):
             renderer = Gtk.CellRendererText()
@@ -449,60 +443,103 @@ class SettingsDialog(Gtk.Dialog):
         self.status = Gtk.Label(label="Ready")
         self.status.set_xalign(0)
         box.pack_start(self.status, False, False, 0)
+        limit(self.status)
+        self.view.get_selection().connect("changed", self.selection_changed)
         self.load_saved()
+        self.selection_changed()
         self.show_all()
 
     def set_status(self, text):
         self.status.set_text(text)
 
+    def shutdown(self, *_):
+        self.closed = True
+        if self.pair_task:
+            self.pair_task.cancel()
+
+    def confirm(self, message):
+        dialog = Gtk.MessageDialog(transient_for=self, modal=True, text=message, buttons=Gtk.ButtonsType.OK_CANCEL)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        result = dialog.run()
+        dialog.destroy()
+        return result == Gtk.ResponseType.OK
+
+    def delete_log(self, button, path):
+        if self.confirm("Delete the old local log? It may contain text sent to your TV."):
+            try:
+                path.unlink(missing_ok=True)
+                button.hide()
+            except OSError:
+                self.set_status("Cannot remove old log")
+
     def load_saved(self):
         self.store.clear()
-        config = self.parent.load_devices()
-        default = config.get("default")
-        for name, device in config.get("devices", {}).items():
-            label = f"{name} *" if name == default else name
-            self.store.append([
-                label,
-                device.get("backend", "androidtv"),
-                device.get("host", ""),
-                device.get("mac", ""),
-                True,
-            ])
+        try:
+            config = cli.load_config()
+        except (ValueError, OSError):
+            self.set_status("Profile error. Check devices.json and backup.")
+            return
+        for name, device in config["devices"].items():
+            label = f"{name} *" if name == config["default"] else name
+            self.store.append([label, device["backend"], device["host"], device.get("mac", ""), True, device])
 
-    def selected(self):
-        model, tree_iter = self.view.get_selection().get_selected()
-        if not tree_iter:
+    def selected(self, saved=True):
+        model, it = self.view.get_selection().get_selected()
+        if it is None or (saved and not model[it][4]):
             return None
-        return {
-            "name": model[tree_iter][0].replace(" *", ""),
-            "backend": model[tree_iter][1],
-            "host": model[tree_iter][2],
-            "mac": model[tree_iter][3],
-            "saved": model[tree_iter][4],
-        }
+        return model[it][5]
+
+    def selection_changed(self, *_):
+        for button in (
+            self.use_button,
+            self.remove_button,
+            self.wake_button,
+            self.test_button,
+            self.diagnostics_button,
+        ):
+            button.set_sensitive(bool(self.selected()))
+        self.pair_button.set_sensitive(bool(self.selected(False)) and not self.pair_task)
 
     def on_scan(self, *_args):
+        self.scan_button.set_sensitive(False)
         self.set_status("Scanning...")
         threading.Thread(target=self.scan_worker, daemon=True).start()
 
     def scan_worker(self):
-        result = self.parent.run_tv_capture(["scan"])
+        result = self.parent.run_tv_capture(["scan", "--json"])
         GLib.idle_add(self.apply_scan, result)
 
     def apply_scan(self, result):
+        if self.closed:
+            return False
+        self.scan_button.set_sensitive(True)
         if result.returncode != 0:
             self.set_status(result.stderr.strip() or "Scan failed")
             return False
         self.load_saved()
-        saved_hosts = {row[2] for row in self.store}
+        saved_hosts = {row[2]: row[5] for row in self.store}
         count = 0
-        for line in result.stdout.splitlines():
-            if not (re_match := re.match(r"\d+\.\s+(.*?)\t([0-9a-fA-F:.]+)\t?(.*)", line)):
-                continue
-            name, host, mac = re_match.groups()
-            if host not in saved_hosts:
-                self.store.append([name, "androidtv", host, mac.strip(), False])
+        try:
+            found = json.loads(result.stdout)
+        except ValueError:
+            self.set_status("Invalid scan response")
+            return False
+        for item in found:
+            host, mac = item["host"], item.get("mac", "")
+            saved = saved_hosts.get(host)
+            if not saved:
+                self.store.append([item["name"], "androidtv", host, mac, False, item])
                 count += 1
+            elif mac and not saved.get("mac") and self.confirm(f"Save MAC {mac} for {saved['name']} at {host}?"):
+                try:
+                    cli.saved_operation(saved, cli.save_mac, mac)
+                    for row in self.store:
+                        if row[5] == saved:
+                            row[3] = mac
+                            row[5] = cli.get_device(saved["name"])
+                except (ValueError, OSError):
+                    self.set_status("Could not save MAC. Scan again.")
+                    return False
         self.set_status(f"Found {count} new devices")
         return False
 
@@ -516,51 +553,101 @@ class SettingsDialog(Gtk.Dialog):
         if not values["name"] or not values["host"]:
             self.set_status("Name and IP are required")
             return
-        command = ["add", values["name"], values["host"]]
-        if values["mac"]:
-            command.append(values["mac"])
-        result = self.parent.run_tv_capture(command)
-        self.set_status(result.stdout.strip() if result.returncode == 0 else result.stderr.strip())
+        try:
+            cli.put_device(**values)
+        except (ValueError, OSError) as exc:
+            self.set_status(str(exc))
+            return
         self.load_saved()
         self.parent.refresh_device_label()
+        self.set_status("Profile added. Select it to pair.")
 
-    def on_use(self, *_args):
+    def change_saved(self, operation):
         device = self.selected()
         if not device:
-            self.set_status("Select a TV")
             return
-        result = self.parent.run_tv_capture(["use", device["name"]])
-        self.set_status(result.stdout.strip() if result.returncode == 0 else result.stderr.strip())
-        self.load_saved()
+        if operation is cli.remove_device and not self.confirm(
+            f"Remove {device['name']} ({device['host']})? Credential files will be retained."
+        ):
+            return
+        try:
+            cli.saved_operation(device, operation)
+            self.load_saved()
+            self.parent.refresh_device_label()
+            self.set_status("Profiles updated")
+        except (ValueError, OSError) as exc:
+            self.set_status(str(exc))
 
-    def on_remove(self, *_args):
-        device = self.selected()
-        if not device:
-            self.set_status("Select a TV")
-            return
-        result = self.parent.run_tv_capture(["remove", device["name"]])
-        self.set_status(result.stdout.strip() if result.returncode == 0 else result.stderr.strip())
-        self.load_saved()
-        self.parent.refresh_device_label()
+    def on_use(self, *_):
+        self.change_saved(cli.set_default)
 
-    def on_wake(self, *_args):
-        device = self.selected()
-        if not device:
-            self.set_status("Select a TV")
-            return
-        result = self.parent.run_tv_capture(["--device", device["name"], "wake"])
-        self.set_status(result.stdout.strip() if result.returncode == 0 else result.stderr.strip())
+    def on_remove(self, *_):
+        self.change_saved(cli.remove_device)
 
-    def on_pair(self, *_args):
+    def on_wake(self, *_):
         device = self.selected()
-        if not device:
-            self.set_status("Select a TV")
+        if device:
+            try:
+                cli.saved_operation(device, lambda _: cli.wake(device))
+                self.set_status("Wake packet sent")
+            except (ValueError, OSError) as exc:
+                self.set_status(str(exc))
+
+    def on_pair(self, *_):
+        device = self.selected(False)
+        if not device or self.pair_task:
             return
-        self.set_status("Starting pairing request...")
-        threading.Thread(target=self.pair_worker, args=(device,), daemon=True).start()
+        try:
+            previous = cli.load_config()["devices"].get(device["name"])
+        except (ValueError, OSError):
+            self.set_status("Profile error")
+            return
+        if previous != self.selected():
+            self.set_status("Name already used or profile changed. Add with a unique name.")
+            return
+        if previous and not self.confirm(f"Pair {device['name']} at {device['host']} with new credentials?"):
+            return
+        self.set_status("Starting pairing request…")
+        self.pair_task = asyncio.run_coroutine_threadsafe(self.pair(device, previous), self.parent.commands.loop)
+        self.selection_changed()
+
+    async def pair(self, device, previous):
+        async def prompt():
+            loop = asyncio.get_running_loop()
+            future = loop.create_future()
+
+            def answer():
+                if not future.done():
+                    future.set_result(code)
+
+            def ask():
+                nonlocal code
+                if not self.closed and not future.done():
+                    code = self.ask_code()
+                    loop.call_soon_threadsafe(answer)
+                return False
+
+            code = ""
+            GLib.idle_add(ask)
+            return await future
+
+        try:
+            await asyncio.wait_for(
+                cli.pair_device(
+                    device["name"], device["host"], mac=device.get("mac", ""), prompt=prompt, expected=previous
+                ),
+                105,
+            )
+        except TimeoutError:
+            message = "Pairing timed out"
+        except Exception:  # noqa: BLE001 - never echo pairing data
+            message = "Pairing cancelled or failed. Check TV and code."
+        else:
+            message = "Pairing complete"
+        GLib.idle_add(self.after_pair, message)
 
     def ask_code(self):
-        dialog = Gtk.Dialog(title="Pairing Code", transient_for=self, flags=0)
+        dialog = Gtk.Dialog(title="Pairing Code", transient_for=self, destroy_with_parent=True, flags=0)
         dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
         dialog.add_button("Pair", Gtk.ResponseType.OK)
         box = dialog.get_content_area()
@@ -568,55 +655,25 @@ class SettingsDialog(Gtk.Dialog):
         label = Gtk.Label(label="Enter the code shown on the TV:")
         label.set_xalign(0)
         entry = Gtk.Entry()
+        entry.set_visibility(False)
         entry.set_activates_default(True)
         box.pack_start(label, False, False, 6)
         box.pack_start(entry, False, False, 6)
         dialog.set_default_response(Gtk.ResponseType.OK)
         dialog.show_all()
+        timer = GLib.timeout_add_seconds(55, lambda: dialog.response(Gtk.ResponseType.CANCEL) or True)
         response = dialog.run()
+        GLib.source_remove(timer)
         code = entry.get_text().strip()
         dialog.destroy()
         return code if response == Gtk.ResponseType.OK else ""
 
-    def pair_worker(self, device):
-        proc = subprocess.Popen(
-            [*cli_command(), "pair", "--name", device["name"], "--host", device["host"], "--mac", device["mac"]],
-            text=True,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        stdout = []
-        try:
-            while True:
-                line = proc.stdout.readline()
-                if not line:
-                    break
-                stdout.append(line)
-                if "PAIRING_CODE?" in line:
-                    code_box = queue.Queue(maxsize=1)
-                    GLib.idle_add(lambda: code_box.put(self.ask_code()) or False)
-                    code = code_box.get()
-                    if not code:
-                        proc.kill()
-                        GLib.idle_add(self.set_status, "Pairing canceled")
-                        return
-                    proc.stdin.write(code + "\n")
-                    proc.stdin.flush()
-            stderr = proc.stderr.read()
-            returncode = proc.wait(timeout=45)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
-            GLib.idle_add(self.set_status, "Pairing timed out. Check that the TV is on and accepts remote pairing.")
-            return
-        result = subprocess.CompletedProcess(proc.args, returncode, "".join(stdout), stderr)
-        GLib.idle_add(self.after_pair, result)
-
-    def after_pair(self, result):
-        self.set_status(result.stdout.strip() if result.returncode == 0 else result.stderr.strip())
-        self.load_saved()
-        self.parent.refresh_device_label()
+    def after_pair(self, message):
+        if not self.closed:
+            self.pair_task = None
+            self.load_saved()
+            self.parent.refresh_device_label()
+            self.set_status(message)
         return False
 
     def on_test_keys(self, *_args):
@@ -624,7 +681,7 @@ class SettingsDialog(Gtk.Dialog):
         if not device:
             self.set_status("Select a TV")
             return
-        dialog = KeyTesterDialog(self, device["name"])
+        dialog = KeyTesterDialog(self, device)
         dialog.run()
         dialog.destroy()
         self.load_saved()
@@ -635,14 +692,19 @@ class SettingsDialog(Gtk.Dialog):
             self.set_status("Select a TV")
             return
         self.set_status("Running diagnostics...")
-        threading.Thread(target=self.diagnostics_worker, args=(device["name"],), daemon=True).start()
+        threading.Thread(target=self.diagnostics_worker, args=(device,), daemon=True).start()
 
-    def diagnostics_worker(self, device_name):
-        result = self.parent.run_tv_capture(["--device", device_name, "diagnose"])
+    def diagnostics_worker(self, device):
+        device_name = device["name"]
+        result = self.parent.run_tv_capture(
+            ["--device", device_name, "--profile-id", cli.profile_token(device), "diagnose"]
+        )
         output = result.stdout if result.returncode == 0 else result.stderr or result.stdout
         GLib.idle_add(self.show_diagnostics, device_name, output.strip() or "No output")
 
     def show_diagnostics(self, device_name, output):
+        if self.closed:
+            return False
         dialog = Gtk.Dialog(title=f"Diagnostics: {device_name}", transient_for=self, flags=0)
         dialog.add_button("Close", Gtk.ResponseType.CLOSE)
         dialog.set_default_size(620, 420)
@@ -715,31 +777,19 @@ class KeyboardDialog(Gtk.Dialog):
         self.show_all()
 
     def text(self):
-        return self.entry.get_text().strip()
+        return self.entry.get_text()
 
 
 class KeyTesterDialog(Gtk.Dialog):
-    ACTIONS = (
-        "subtitle",
-        "teletext",
-        "input",
-        "guide",
-        "info",
-        "menu",
-        "settings",
-        "search",
-        "language",
-        "captions",
-        "red",
-        "green",
-        "yellow",
-        "blue",
-    )
+    ACTIONS = tuple(cli.DEFAULT_ACTION_MAP)
 
-    def __init__(self, parent, device_name):
+    def __init__(self, parent, device):
         super().__init__(title="Key Tester", transient_for=parent, flags=0)
         self.parent = parent
-        self.device_name = device_name
+        self.device = device
+        self.device_name = device["name"]
+        self.closed = False
+        self.connect("destroy", lambda *_: setattr(self, "closed", True))
         self.add_button("Close", Gtk.ResponseType.CLOSE)
         self.set_default_size(460, 420)
 
@@ -753,10 +803,8 @@ class KeyTesterDialog(Gtk.Dialog):
         box.pack_start(hint, False, False, 0)
 
         self.store = Gtk.ListStore(str)
-        result = self.parent.parent.run_tv_capture(["candidates"])
-        for line in result.stdout.splitlines():
-            if line.strip():
-                self.store.append([line.strip()])
+        for key in cli.KEY_TEST_CANDIDATES:
+            self.store.append([key])
 
         self.view = Gtk.TreeView(model=self.store)
         self.view.append_column(Gtk.TreeViewColumn("Key", Gtk.CellRendererText(), text=0))
@@ -768,7 +816,7 @@ class KeyTesterDialog(Gtk.Dialog):
 
         controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         box.pack_start(controls, False, False, 0)
-        send = Gtk.Button(label="Send Key")
+        send = self.send_button = Gtk.Button(label="Send Key")
         send.connect("clicked", self.on_send)
         controls.pack_start(send, False, False, 0)
 
@@ -801,14 +849,23 @@ class KeyTesterDialog(Gtk.Dialog):
         if not key:
             self.set_status("Select a key")
             return
+        if self.closed:
+            return
+        self.set_status("Sending…")
+        self.send_button.set_sensitive(False)
         threading.Thread(target=self.send_worker, args=(key,), daemon=True).start()
 
     def send_worker(self, key):
-        result = self.parent.parent.run_tv_capture(["--device", self.device_name, "key", key])
-        GLib.idle_add(
-            self.set_status,
-            f"Sent {key}" if result.returncode == 0 else result.stderr.strip() or "Send failed",
+        result = self.parent.parent.run_tv_capture(
+            ["--device", self.device_name, "--profile-id", cli.profile_token(self.device), "key", key]
         )
+        GLib.idle_add(self.after_send, result.returncode)
+
+    def after_send(self, returncode):
+        if not self.closed:
+            self.send_button.set_sensitive(True)
+            self.set_status("Sent · TV response unconfirmed" if not returncode else "Check TV and profile")
+        return False
 
     def on_assign(self, *_args):
         key = self.selected_key()
@@ -816,8 +873,12 @@ class KeyTesterDialog(Gtk.Dialog):
         if not key or not action:
             self.set_status("Select a key and an action")
             return
-        result = self.parent.parent.run_tv_capture(["--device", self.device_name, "map", action, key])
-        self.set_status(result.stdout.strip() if result.returncode == 0 else result.stderr.strip() or "Mapping failed")
+        try:
+            cli.saved_operation(self.device, cli.set_action_mapping, action, [key])
+            self.device = cli.get_device(self.device_name)
+            self.set_status("Mapping saved")
+        except (ValueError, OSError):
+            self.set_status("Mapping failed. Recheck profile.")
 
 
 def main():
