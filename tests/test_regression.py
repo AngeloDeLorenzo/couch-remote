@@ -204,9 +204,10 @@ class Commands(Isolated, unittest.IsolatedAsyncioTestCase):
     async def test_wake_confirmation(self):
         tv = remote()
         tv.is_on = False
+        tv._transport.get_extra_info.return_value.getpeercert.return_value = b"tv"
 
         def wake(key):
-            self.assertEqual(key, "WAKEUP")
+            self.assertEqual(key, "POWER")
             tv.is_on = True
 
         tv.send_key_command.side_effect = wake
@@ -215,13 +216,48 @@ class Commands(Isolated, unittest.IsolatedAsyncioTestCase):
             mock.patch.object(asyncio, "sleep", new_callable=mock.AsyncMock),
         ):
             self.assertTrue(await cli.wait_for_power({}))
-            tv.send_key_command.assert_called_once_with("WAKEUP")
+            tv.send_key_command.assert_called_once_with("POWER")
             self.assertTrue(await cli.wait_for_power({}))
             tv.send_key_command.assert_called_once()
         tv.async_connect.side_effect = cli.CannotConnect()
         with mock.patch.object(cli, "remote_for", return_value=tv):
             self.assertFalse(await cli.wait_for_power({}, timeout=0.1))
         tv.send_key_command.assert_called_once()
+
+    async def test_wake_guard(self):
+        for power, identity in ((True, b"tv"), (None, b"tv"), (False, b"other")):
+            first, second = remote(), remote()
+            first.is_on = False
+            second.is_on = power
+            first._transport.get_extra_info.return_value.getpeercert.return_value = b"tv"
+            second._transport.get_extra_info.return_value.getpeercert.return_value = identity
+            third = remote()
+            third.is_on = True
+            with (
+                mock.patch.object(cli, "remote_for", side_effect=[first, second, third]),
+                mock.patch.object(asyncio, "sleep", new_callable=mock.AsyncMock),
+            ):
+                if identity == b"other":
+                    with self.assertRaises(ConnectionError):
+                        await cli.wait_for_power({})
+                else:
+                    self.assertTrue(await cli.wait_for_power({}))
+            for tv in (first, second, third):
+                tv.send_key_command.assert_not_called()
+
+    async def test_no_second_power_if_delivery_uncertain(self):
+        tv = remote()
+        tv.is_on = False
+        tv._transport.get_extra_info.return_value.getpeercert.return_value = b"tv"
+        tv.send_key_command.side_effect = cli.ConnectionClosed()
+        awake = remote()
+        awake.is_on = True
+        with (
+            mock.patch.object(cli, "remote_for", side_effect=[tv, tv, tv, tv, awake]),
+            mock.patch.object(asyncio, "sleep", new_callable=mock.AsyncMock),
+        ):
+            self.assertTrue(await cli.wait_for_power({}))
+        tv.send_key_command.assert_called_once_with("POWER")
 
     async def test_switch_and_reconnect(self):
         d = cli.put_device("A", "tv")

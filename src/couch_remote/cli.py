@@ -617,36 +617,59 @@ def wake(device: dict) -> None:
                     raise
 
 
-async def wait_for_power(device, timeout=25):
-    """Confirm wake via Remote v2. Never retry a toggle."""
+async def wait_for_power(device, timeout=60):
+    """Wake a responsive TV only after two independent standby confirmations."""
 
     async def poll():
-        wake_requested = False
+        standby_peer = None
+        requested = False
         while True:
             remote = remote_for(device)
             try:
-                await connect_remote(remote, timeout=4)
-                await asyncio.sleep(0.5)
+                await connect_remote(remote, timeout=8)
+                await asyncio.sleep(0.8)
                 require_connection(remote)
                 if remote.is_on is True:
                     return True
-                if remote.is_on is False and not wake_requested:
-                    wake_requested = True
-                    await dispatch(remote, device, ["key", "WAKEUP"])
-                    await asyncio.sleep(2)
-                    require_connection(remote)
-                    if remote.is_on is True:
-                        return True
+                if remote.is_on is not False:
+                    standby_peer = None
+                elif not requested:
+                    peer = peer_identity(remote._transport)
+                    if standby_peer is None:
+                        standby_peer = peer
+                    elif standby_peer != peer:
+                        raise ConnectionError("TV identity changed during wake")
+                    else:
+                        await asyncio.sleep(1.2)
+                        require_connection(remote)
+                        if remote.is_on is True:
+                            return True
+                        if remote.is_on is False:
+                            if device.get("id") and get_device(device["name"]) != device:
+                                raise ValueError("TV profile changed during wake")
+                            requested = True
+                            await dispatch(remote, device, ["key", "POWER"])
+                            for _ in range(24):
+                                await asyncio.sleep(0.25)
+                                require_connection(remote)
+                                if remote.is_on is True:
+                                    return True
             except (CannotConnect, ConnectionClosed, TimeoutError):
-                await asyncio.sleep(0)
+                standby_peer = None
             finally:
                 remote.disconnect()
             await asyncio.sleep(2)
 
-    try:
-        return await asyncio.wait_for(poll(), timeout)
-    except TimeoutError:
-        return False
+    private_directory(BASE)
+    with (BASE / ".wake.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("A wake check is already running") from None
+        try:
+            return await asyncio.wait_for(poll(), timeout)
+        except TimeoutError:
+            return False
 
 
 def remote_for(device: dict) -> AndroidTVRemote:

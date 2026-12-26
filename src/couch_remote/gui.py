@@ -421,6 +421,7 @@ class SettingsDialog(Gtk.Dialog):
 
         self.closed = False
         self.pair_task = None
+        self.wake_task = None
         self.connect("destroy", self.shutdown)
         old_log = cli.BASE / "tv-gui.log"
         if old_log.is_file():
@@ -456,6 +457,8 @@ class SettingsDialog(Gtk.Dialog):
         self.closed = True
         if self.pair_task:
             self.pair_task.cancel()
+        if self.wake_task:
+            self.wake_task.cancel()
 
     def confirm(self, message):
         dialog = Gtk.MessageDialog(transient_for=self, modal=True, text=message, buttons=Gtk.ButtonsType.OK_CANCEL)
@@ -493,11 +496,11 @@ class SettingsDialog(Gtk.Dialog):
         for button in (
             self.use_button,
             self.remove_button,
-            self.wake_button,
             self.test_button,
             self.diagnostics_button,
         ):
             button.set_sensitive(bool(self.selected()))
+        self.wake_button.set_sensitive(bool(self.selected()) and not self.wake_task)
         self.pair_button.set_sensitive(bool(self.selected(False)) and not self.pair_task)
 
     def on_scan(self, *_args):
@@ -585,13 +588,15 @@ class SettingsDialog(Gtk.Dialog):
         self.change_saved(cli.remove_device)
 
     def on_wake(self, *_):
+        if self.wake_task:
+            return
         device = self.selected()
         if device:
             try:
                 cli.saved_operation(device, lambda _: cli.wake(device))
                 self.set_status("Wake packet sent. Checking TV…")
                 self.wake_button.set_sensitive(False)
-                asyncio.run_coroutine_threadsafe(self.check_power(device), self.parent.commands.loop)
+                self.wake_task = asyncio.run_coroutine_threadsafe(self.check_power(device), self.parent.commands.loop)
             except (ValueError, OSError) as exc:
                 self.set_status(str(exc))
 
@@ -604,6 +609,7 @@ class SettingsDialog(Gtk.Dialog):
         GLib.idle_add(self.after_wake, device, result)
 
     def after_wake(self, device, result):
+        self.wake_task = None
         if not self.closed:
             self.selection_changed()
             if self.selected() == device:
